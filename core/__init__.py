@@ -1,0 +1,1 @@
+"""Pegasus Detector — Core modules."""

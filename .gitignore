@@ -1,0 +1,31 @@
+# Build outputs
+dist/
+build/
+*.spec
+*.exe
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+.venv/
+env/
+
+# Installer build artifacts (keep installer/*.nsi and *.spec in repo)
+*.zip
+installer/*.exe
+PegasusDetector_Setup_*.exe
+
+# ADB platform-tools (download separately; see README / get_prerequisites.ps1)
+platform-tools/
+
+# Data / reports (runtime)
+data/
+reports/
+
+# OS
+.DS_Store
+Thumbs.db
