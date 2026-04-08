@@ -1,7 +1,7 @@
-OUTLIER / CLAUDE — NATIVE ANDROID “IOC AWARE” NETWORK GUARD (VPN SERVICE)
+OUTLIER / CLAUDE — GRAPHBURN (NATIVE ANDROID “IOC AWARE” VPN / MONITOR)
 
 CONTEXT FOR HUMAN IN CURSOR
-- Desktop app: Pegasus Detector (Python/PyQt, ADB). Companion Android app blocks known-bad IPs/domains via local VPN (no root). This does NOT stop zero-click exploits; it is a supplementary layer + education UI.
+- Desktop app: Pegasus Detector (Python/PyQt, ADB). **GraphBurn** is a **separate** Android app (same monorepo, `android/network-guard/`) — not embedded in the desktop UI. It blocks known-bad IPs/domains via local VPN (no root). This does NOT stop zero-click exploits; it is a supplementary layer + education UI.
 - Your code will be copy/pasted back to Cursor in chunks. Keep each reply under ~350 lines of code OR one Gradle module at a time. End each chunk with: `// END_CHUNK file=relative/path`
 
 GOAL
@@ -14,7 +14,7 @@ GOAL
 CONSTRAINTS
 - No calling home except user-initiated “update list from URL.”
 - No collection of user traffic content; only connection metadata for debug OFF by default.
-- Play Store: if targeting Play, avoid “spyware” in title; use neutral name e.g. “Network Guard Research” + clear description.
+- Play Store: if targeting Play, avoid “spyware” in title; use neutral listing name + clear description (on-device product name: GraphBurn).
 
 DELIVER IN THIS ORDER (separate Outlier messages if needed)
 1) Project tree + `settings.gradle.kts`, root `build.gradle.kts`, app `build.gradle.kts`, `AndroidManifest.xml`.

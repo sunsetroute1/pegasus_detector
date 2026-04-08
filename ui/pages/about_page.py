@@ -48,6 +48,12 @@ class AboutPage(QWidget):
              "• Lookout Security Intelligence\n"
              "• Community-contributed indicators"),
 
+            ("GraphBurn (separate Android app)",
+             "This repository also includes **GraphBurn**, a standalone Android app "
+             "(Kotlin) for on-device network monitoring and detection — not part of this "
+             "desktop program. Build it from the `android/network-guard/` folder; see "
+             "that README. Optional ADB TCP bridge is documented there for external tools."),
+
             ("Version", "1.0.0 — Open Forensics Project"),
         ]
 

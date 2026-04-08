@@ -6,6 +6,8 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QFrame, QGridLayout
 )
+from functools import partial
+
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFont
 
@@ -144,7 +146,8 @@ class HomePage(QWidget):
 
         for icon, title, desc, page in actions:
             btn = QuickActionButton(icon, title, desc)
-            btn.clicked.connect(lambda checked, p=page: self.navigate_to.emit(p))
+            # clicked is pyqtSignal() — no bool arg; do not use (checked, p=page) like QPushButton.
+            btn.clicked.connect(partial(self.navigate_to.emit, page))
             layout.addWidget(btn)
             layout.addSpacing(8)
 

@@ -1,6 +1,17 @@
 # Pegasus Detector
 ### ADB-Based Android Forensic Analysis Tool for Windows
 
+This repository contains **two separate applications** that share a codebase for convenience:
+
+| Application | What it is | How you run it |
+|-------------|------------|----------------|
+| **Pegasus Detector** | Desktop forensic scanner (Python / PyQt). Connects over **ADB**; reads packages, logs, bugreports, backups, etc. | `run.bat` / `./run.sh` (this document) |
+| **GraphBurn** | **Standalone Android app** (Kotlin / Jetpack Compose). On-device VPN sinkhole, sensors, risk scoring, optional **ADB bridge** for automation from a PC. | Build & install from [`android/network-guard/`](android/network-guard/README.md) |
+
+GraphBurn is **not** a plugin or screen inside Pegasus Detector. You install it on the phone like any other APK. The optional TCP bridge lets a **separate** desktop client talk to GraphBurn when `adb forward` is set up (see the GraphBurn README).
+
+---
+
 A GUI-driven forensic tool for detecting Pegasus spyware indicators on Android devices.
 Built for journalists, activists, human rights defenders, and security researchers.
 
@@ -68,11 +79,27 @@ This will:
 
 ---
 
+## GraphBurn (separate Android app)
+
+- **Location:** [`android/network-guard/`](android/network-guard/README.md) (Gradle module path; the product name on-device is **GraphBurn**).
+- **Purpose:** Live on-device monitoring (VPN filtering, JA3 / DNS signals, sensor AppOps, audit, kill-switch, forensic ZIP export).
+- **Relationship to Pegasus Detector:** Independent. Pegasus Detector does not bundle or launch GraphBurn. Integration is **optional** via the documented ADB TCP bridge if you build a desktop client against it.
+
+Quick build (from repo root):
+
+```bash
+cd android/network-guard
+./gradlew assembleDebug   # Windows: gradlew.bat assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+---
+
 ## Project Structure
 
 ```
 pegasus_detector/
-├── main.py                    # Entry point
+├── main.py                    # Pegasus Detector — entry point
 ├── run.bat                    # Quick launch (no install needed)
 ├── build_installer.bat        # Full build script
 ├── requirements.txt
@@ -83,7 +110,7 @@ pegasus_detector/
 │   ├── pegasus_detector.nsi   # NSIS installer script
 │   ├── pegasus_detector.spec  # PyInstaller spec
 │   └── version_info.txt       # Windows exe version metadata
-├── core/
+├── core/                      # Pegasus Detector (desktop) logic
 │   ├── adb_manager.py
 │   ├── artifact_scan.py
 │   ├── backup_parser.py
@@ -94,12 +121,12 @@ pegasus_detector/
 │   ├── scan_engine.py
 │   ├── text_ioc_matcher.py
 │   └── report_generator.py
-├── ui/
+├── ui/                        # Pegasus Detector (desktop) UI
 │   ├── main_window.py
 │   ├── style.qss
 │   ├── pages/
 │   └── widgets/
-├── android/network-guard/     # Optional Android companion — IOC sinkhole VPN (see README inside)
+├── android/network-guard/     # GraphBurn — separate Android app (see README inside)
 ├── data/                      # IoC cache (auto-created)
 └── reports/                   # Exported scan reports (auto-created)
 ```
@@ -134,6 +161,8 @@ Set environment variable `PEGASUS_DETECTOR_ALL_MVT_IOCS=1` (or `true`/`yes`) to 
 ---
 
 ## Paragon Graphite (separate from Pegasus)
+
+**Naming:** **GraphBurn** in this repo is our Android monitoring app. **Graphite** below is **Paragon’s** spyware product — unrelated names.
 
 **Graphite** is mercenary spyware from **Paragon Solutions**, not NSO Pegasus. Public research ([Citizen Lab](https://citizenlab.ca/research/first-forensic-confirmation-of-paragons-ios-mercenary-spyware-finds-journalists-targeted/)) describes **zero-click** delivery: on **iOS**, malicious media via **iCloud Link in iMessage** (CVE-2025-43200, fixed **iOS 18.3.1+**); on **Android**, **WhatsApp** campaigns (e.g. group + PDF, since mitigated by WhatsApp). Forensic indicator **BIGPRETZEL** in Android logs is associated with Graphite. **This app cannot block** zero-click exploits; it can only help surface **known** network and log IoCs on **Android via ADB**. Operators use **per-customer infrastructure**, so many infections will not match public IPs.
 

@@ -1,7 +1,9 @@
-# Network Guard v3 — IOC-Aware Android Network Monitor
+# GraphBurn
 
-Research-grade companion to the desktop **Pegasus Detector** (Python / PyQt / ADB).  
-For **authorized security research only**.
+**IOC-aware Android network monitor** — a **standalone Android application** (Kotlin, Jetpack Compose, local VPN).  
+It lives in the **Pegasus Detector** monorepo as a **separate app** (different package, different runtime). For **authorized security research only**.
+
+**Pegasus Detector** (desktop, Python / PyQt) and **GraphBurn** (this app) do not embed each other. Optional **ADB bridge** (TCP, JSON lines) lets an external desktop tool query status, signals, and blocklists when you run `adb forward` — same pattern as many debug tools, not a hard dependency.
 
 ---
 
@@ -14,7 +16,7 @@ For **authorized security research only**.
 │  ┌──────────────┐  ┌──────────────┐  ┌───────────────┐   │
 │  │ GuardVpnSvc  │  │ SensorMonitor│  │ SystemEvent │   │
 │  │ DNS+TCP+JA3  │  │ AppOps poll  │  │ Monitor     │   │
-│  └──────┬───────┘  └──────┬───────┘  └──────┬──────┘   │
+│  └──────┬───────┘  └──────┬──────┘  └──────┬──────┘   │
 │         │                 │                  │         │
 │         └────────┬────────┴──────────────────┘         │
 │                  ▼                                      │
@@ -45,8 +47,9 @@ For **authorized security research only**.
                     │ adb forward tcp:38862 tcp:38862
                     ▼
 ┌───────────────────────────────────────────────────┐
-│     DESKTOP (Pegasus Detector)                     │
-│     Python → TCP localhost:38862 → JSON commands   │
+│     DESKTOP (any TCP client — e.g. Pegasus Detector │
+│     automation, scripts, or custom tooling)       │
+│     → localhost:38862 → JSON commands             │
 └───────────────────────────────────────────────────┘
 ```
 
@@ -78,7 +81,7 @@ For **authorized security research only**.
 | Screen | Features |
 |--------|----------|
 | **Dashboard** | Risk arc gauge, kill-switch / pending actions, VPN toggle, stats, audit + baseline summary |
-| **Alerts** | Filter chips, signal cards |
+| **Alerts** | Filter chips, signal cards (batched by type when many repeats) |
 | **Audit** | Score ring, grouped checks, expandable recommendations |
 | **Settings** | VPN mode, blocklist, feeds, kill-switch / auto kill-switch, snapshots, baseline reset, about |
 
@@ -86,7 +89,7 @@ For **authorized security research only**.
 
 ## ADB bridge protocol
 
-Desktop ↔ device over a **local TCP** socket after port forward.
+Desktop ↔ device over a **local TCP** socket after port forward. **Optional** — GraphBurn works fully without it.
 
 ### Setup
 
@@ -196,4 +199,4 @@ Bundled seed: `app/src/main/assets/blocklist_seed.json`.
 
 ## License
 
-Align with the parent project (e.g. MIT) unless specified otherwise.
+Align with the parent repository (e.g. MIT) unless specified otherwise.

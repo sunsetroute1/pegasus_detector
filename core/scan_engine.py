@@ -3,6 +3,7 @@ Scan Engine — Orchestrates all forensic checks against a connected Android dev
 Coordinates ADB data collection, IoC matching, and result aggregation.
 """
 
+import logging
 import os
 import shutil
 import tempfile
@@ -14,6 +15,124 @@ from datetime import datetime
 
 from core.adb_manager import ADBManager, AndroidDevice
 from core.ioc_engine import IoCEngine, IoC
+
+logger = logging.getLogger(__name__)
+
+# ─── AOSP system daemons (allowlist for PPID=1 + system/root) ───────────────
+#
+# Names match the binary / AOSP component as shipped on generic devices.
+# Extend KNOWN_SAFE_DAEMONS (frozenset) for new false positives without changing
+# detection logic below.
+#
+# Reference paths in AOSP tree (https://cs.android.com/):
+#   gatekeeperd      — system/core/gatekeeperd/ (lock / credential verification, TEE)
+#   installd         — frameworks/native/cmds/installd/
+#   vold             — system/vold/
+#   surfaceflinger   — frameworks/native/services/surfaceflinger/
+#   servicemanager   — frameworks/native/cmds/servicemanager/
+#   hwservicemanager — system/hwservicemanager/
+#   logd             — system/logging/logd/
+#   lmkd             — system/memory/lmkd/
+#   adbd             — packages/modules/adb/
+#   debuggerd        — system/core/debuggerd/
+#   ueventd          — system/core/init/
+#   keystore*        — system/security/keystore2/, system/security/keystore/
+#   netd             — system/netd/server/
+#   zygote*          — frameworks/base/core/jni/com_android_internal_os_Zygote.cpp
+#   cameraserver     — frameworks/av/services/camera/
+#   audioserver      — frameworks/av/media/audioserver/
+#   mediaserver      — frameworks/av/media/mediaserver/
+#   incidentd        — frameworks/base/cmds/incidentd/
+#   statsd           — frameworks/base/cmds/statsd/
+#   tombstoned       — system/core/debuggerd/tombstoned/
+#   traced*          — external/perfetto/
+#   gpuservice       — frameworks/native/services/gpuservice/
+#   storaged         — os/storaged/
+#   wificond         — system/connectivity/wificond/
+#   credstore        — system/security/credential-storage/
+#   apexd            — system/apex/
+#   mdnsd            — external/mdnsresponder/
+#   drmserver        — frameworks/av/drm/drmserver/
+#   perfetto         — external/perfetto/
+#   healthd          — system/core/healthd/ (legacy; devices may still show name)
+#   thermalserviced  — hardware/interfaces/thermal/
+#
+KNOWN_SAFE_DAEMONS = frozenset({
+    "gatekeeperd",
+    "installd",
+    "vold",
+    "surfaceflinger",
+    "servicemanager",
+    "hwservicemanager",
+    "logd",
+    "healthd",
+    "lmkd",
+    "adbd",
+    "debuggerd",
+    "ueventd",
+    "keystore",
+    "keystore2",
+    "netd",
+    "zygote",
+    "zygote64",
+    "cameraserver",
+    "audioserver",
+    "mediaserver",
+    "incidentd",
+    "statsd",
+    "tombstoned",
+    "traced",
+    "traced_probes",
+    "gpuservice",
+    "storaged",
+    "thermalserviced",
+    "wificond",
+    "credstore",
+    "apexd",
+    "mdnsd",
+    "drmserver",
+    "perfetto",
+})
+
+
+def _proc_field_int(proc: Dict[str, str], key: str) -> int:
+    try:
+        raw = (proc.get(key) or "").strip()
+        if not raw:
+            return -1
+        return int(raw.split()[0], 10)
+    except (ValueError, TypeError):
+        return -1
+
+
+def _process_basename(name: str) -> str:
+    """First token, basename only (handles '/system/bin/gatekeeperd')."""
+    if not name:
+        return ""
+    token = name.split(None, 1)[0].strip()
+    return token.rsplit("/", 1)[-1]
+
+
+def _is_kernel_thread_proc(proc: Dict[str, str], proc_name: str) -> bool:
+    """Kernel worker: [name], parent kthreadd (PPID 2), no userspace VSZ/RSS."""
+    if len(proc_name) < 2 or not proc_name.startswith("[") or not proc_name.endswith("]"):
+        return False
+    if _proc_field_int(proc, "PPID") != 2:
+        return False
+    if _proc_field_int(proc, "VSZ") != 0:
+        return False
+    if _proc_field_int(proc, "RSS") != 0:
+        return False
+    return True
+
+
+def _is_allowlisted_aosp_daemon(proc: Dict[str, str], basename: str) -> bool:
+    if _proc_field_int(proc, "PPID") != 1:
+        return False
+    user = (proc.get("USER") or proc.get("UID") or "").strip()
+    if user not in ("system", "root"):
+        return False
+    return basename in KNOWN_SAFE_DAEMONS
 
 
 @dataclass
@@ -50,6 +169,9 @@ class Finding:
     ioc_match: Optional[IoC] = None
     confidence: float = 1.0       # 0.0–1.0
     recommendation: str = ""
+    # If set, finding is recorded for audit but omitted from live alerts / IoC-style output.
+    review_status: Optional[str] = None  # e.g. "kernel_thread", "aosp_daemon"
+    exclude_from_verdict_floor: bool = False  # If True, ignored for "LOW RISK" floor only
     timestamp: str = field(default_factory=lambda: datetime.utcnow().isoformat())
 
 
@@ -91,7 +213,7 @@ class ScanResult:
             return "SUSPICIOUS"
         elif self.medium_count > 0:
             return "ANOMALIES DETECTED"
-        elif self.findings:
+        elif any(not f.exclude_from_verdict_floor for f in self.findings):
             return "LOW RISK"
         else:
             return "NO INDICATORS FOUND"
@@ -129,8 +251,15 @@ class ScanCheck:
     def _finding(
         self, severity: SeverityLevel, title: str, detail: str,
         evidence: str = "", ioc_match: Optional[IoC] = None,
-        confidence: float = 1.0, recommendation: str = ""
+        confidence: float = 1.0, recommendation: str = "",
+        review_status: Optional[str] = None,
+        exclude_from_verdict_floor: Optional[bool] = None,
     ) -> Finding:
+        ex = (
+            exclude_from_verdict_floor
+            if exclude_from_verdict_floor is not None
+            else (review_status is not None)
+        )
         return Finding(
             check_name=self.name,
             severity=severity,
@@ -140,6 +269,8 @@ class ScanCheck:
             ioc_match=ioc_match,
             confidence=confidence,
             recommendation=recommendation,
+            review_status=review_status,
+            exclude_from_verdict_floor=ex,
         )
 
 
@@ -201,9 +332,47 @@ class ProcessScanCheck(ScanCheck):
             return findings
 
         for proc in processes:
-            proc_name = proc.get("NAME", proc.get("CMD", ""))
+            proc_name = (proc.get("NAME") or proc.get("CMD") or "").strip()
             if not proc_name:
                 continue
+
+            # 1) Kernel threads (cheapest): never IoC-matched, not alerted live.
+            if _is_kernel_thread_proc(proc, proc_name):
+                logger.info(
+                    "Skipped kernel thread: %s (PPID=2, VSZ=0)",
+                    proc_name,
+                )
+                findings.append(self._finding(
+                    SeverityLevel.INFO,
+                    f"Reviewed safe: {proc_name}",
+                    "Kernel thread (name in [brackets], PPID=2 kthreadd, VSZ/RSS=0). "
+                    "Skipped IoC matching.",
+                    evidence=str(proc),
+                    review_status="kernel_thread",
+                    exclude_from_verdict_floor=True,
+                ))
+                continue
+
+            base = _process_basename(proc_name)
+
+            # 2) Known AOSP init children (PPID=1, system/root).
+            if _is_allowlisted_aosp_daemon(proc, base):
+                user = (proc.get("USER") or proc.get("UID") or "").strip()
+                logger.info(
+                    "Allowlisted: %s (AOSP system daemon, PPID=1, USER=%s)",
+                    base,
+                    user,
+                )
+                findings.append(self._finding(
+                    SeverityLevel.INFO,
+                    f"Allowlisted: {base}",
+                    f"AOSP system daemon (PPID=1, USER={user}). Not evaluated against IoC signatures.",
+                    evidence=str(proc),
+                    review_status="aosp_daemon",
+                    exclude_from_verdict_floor=True,
+                ))
+                continue
+
             match = self.ioc.check_process(proc_name)
             if match:
                 findings.append(self._finding(
@@ -221,7 +390,8 @@ class ProcessScanCheck(ScanCheck):
             findings.append(self._finding(
                 SeverityLevel.INFO,
                 f"No suspicious processes found ({len(processes)} processes checked)",
-                "All running processes are clean against known IoC database.",
+                "All running processes are clean against known IoC database "
+                "(after kernel-thread and AOSP-daemon allowlisting).",
             ))
 
         return findings
@@ -865,7 +1035,7 @@ class ScanEngine:
                     findings = check.run(device, result)
                     for finding in findings:
                         result.findings.append(finding)
-                        if self.on_finding:
+                        if self.on_finding and finding.review_status is None:
                             self.on_finding(finding)
                 except Exception as e:
                     result.checks_failed.append(check.name)

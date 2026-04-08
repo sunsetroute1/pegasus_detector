@@ -101,10 +101,26 @@ class FindingDetailCard(QFrame):
         layout.setContentsMargins(20, 16, 20, 16)
         layout.setSpacing(8)
 
-        color = SEVERITY_COLORS.get(finding.severity, "#555")
+        if finding.review_status:
+            color = "#2e7d32"
+        else:
+            color = SEVERITY_COLORS.get(finding.severity, "#555")
 
         # Header
         header = QHBoxLayout()
+        if finding.review_status:
+            safe_lbl = QLabel("REVIEWED SAFE")
+            safe_lbl.setStyleSheet(
+                "color: #fff; background: #2e7d32; border-radius: 3px; "
+                "padding: 2px 8px; font-size: 10px; font-weight: bold;"
+            )
+            rs = QLabel(finding.review_status.replace("_", " ").upper())
+            rs.setStyleSheet(
+                "color: #2e7d32; background: #2e7d3322; border: 1px solid #2e7d32; "
+                "border-radius: 3px; padding: 2px 6px; font-size: 9px; font-weight: bold;"
+            )
+            header.addWidget(safe_lbl)
+            header.addWidget(rs)
         sev = QLabel(finding.severity.value)
         sev.setStyleSheet(
             f"color: {color}; background: {color}22; border: 1px solid {color}; "
@@ -272,6 +288,30 @@ class ResultsPage(QWidget):
         time_outer.addWidget(self._timeline_scroll)
         self._findings_tabs.addTab(time_tab, "Timeline")
 
+        # Tab 3: reviewed-safe (kernel threads, AOSP allowlist)
+        safe_tab = QWidget()
+        safe_outer = QVBoxLayout(safe_tab)
+        safe_outer.setContentsMargins(0, 0, 0, 0)
+        self._safe_scroll = QScrollArea()
+        self._safe_scroll.setWidgetResizable(True)
+        self._safe_scroll.setObjectName("safeScroll")
+        self._safe_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._safe_container = QWidget()
+        self._safe_layout = QVBoxLayout(self._safe_container)
+        self._safe_layout.setContentsMargins(0, 0, 0, 0)
+        self._safe_layout.setSpacing(10)
+        self._safe_layout.addStretch()
+        self._safe_empty = QLabel(
+            "Allowlisted AOSP daemons and skipped kernel threads appear here after a scan."
+        )
+        self._safe_empty.setObjectName("emptyLabel")
+        self._safe_empty.setWordWrap(True)
+        self._safe_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._safe_layout.insertWidget(0, self._safe_empty)
+        self._safe_scroll.setWidget(self._safe_container)
+        safe_outer.addWidget(self._safe_scroll)
+        self._findings_tabs.addTab(safe_tab, "Reviewed safe")
+
         layout.addWidget(self._findings_tabs)
 
     def load_result(self, result: ScanResult):
@@ -284,32 +324,50 @@ class ResultsPage(QWidget):
         elif result.status == ScanStatus.CANCELLED:
             status_note = "  ·  Status: cancelled"
 
+        completed = (result.completed_at or "")[:19].replace("T", " ")
         self._subtitle.setText(
             f"Device: {result.device.display_name}  ·  "
             f"Scan ID: {result.scan_id}  ·  "
-            f"Completed: {result.completed_at[:19].replace('T', ' ')} UTC"
+            f"Completed: {completed} UTC"
             f"{status_note}"
         )
 
-        # Clear old findings (severity tab)
-        while self._findings_layout.count() > 1:
-            item = self._findings_layout.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+        # Clear old finding cards only — keep _empty_lbl at index 0 and stretch at end.
+        # (Taking index 0 used to delete the placeholder label, then .hide() crashed later.)
+        while self._findings_layout.count() > 2:
+            item = self._findings_layout.takeAt(1)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
 
-        # Clear timeline tab
-        while self._timeline_layout.count() > 1:
-            item = self._timeline_layout.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+        # Same for timeline: keep _timeline_empty + stretch.
+        while self._timeline_layout.count() > 2:
+            item = self._timeline_layout.takeAt(1)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+        while self._safe_layout.count() > 2:
+            item = self._safe_layout.takeAt(1)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
 
         # Sort: CRITICAL first, then HIGH, MEDIUM, LOW, INFO
         order = {
             SeverityLevel.CRITICAL: 0, SeverityLevel.HIGH: 1,
             SeverityLevel.MEDIUM: 2, SeverityLevel.LOW: 3, SeverityLevel.INFO: 4
         }
-        sorted_findings = sorted(result.findings, key=lambda f: order.get(f.severity, 5))
-        timeline_findings = sorted(result.findings, key=lambda f: f.timestamp or "")
+        reviewed_safe = [f for f in result.findings if f.review_status]
+        alert_findings = [f for f in result.findings if not f.review_status]
+        sorted_findings = sorted(alert_findings, key=lambda f: order.get(f.severity, 5))
+        timeline_findings = sorted(alert_findings, key=lambda f: f.timestamp or "")
+        safe_sorted = sorted(
+            reviewed_safe,
+            key=lambda f: (f.review_status or "", f.title),
+        )
+
+        self._findings_tabs.setTabText(2, f"Reviewed safe ({len(safe_sorted)})")
 
         if sorted_findings:
             self._empty_lbl.hide()
@@ -319,8 +377,26 @@ class ResultsPage(QWidget):
                     self._findings_layout.count() - 1, card
                 )
         else:
-            self._empty_lbl.setText("No findings from this scan.")
+            self._empty_lbl.setText(
+                "No alert-level findings in this scan. "
+                "See the Reviewed safe tab for kernel threads and AOSP allowlisted daemons."
+                if safe_sorted
+                else "No findings from this scan."
+            )
             self._empty_lbl.show()
+
+        if safe_sorted:
+            self._safe_empty.hide()
+            for finding in safe_sorted:
+                card = FindingDetailCard(finding)
+                self._safe_layout.insertWidget(
+                    self._safe_layout.count() - 1, card
+                )
+        else:
+            self._safe_empty.setText(
+                "No allowlisted processes recorded for this scan."
+            )
+            self._safe_empty.show()
 
         if timeline_findings:
             self._timeline_empty.hide()

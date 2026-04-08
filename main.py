@@ -3,6 +3,7 @@ Pegasus Detector - Main Entry Point
 A forensic ADB-based tool for detecting Pegasus spyware on Android devices.
 """
 
+import logging
 import sys
 import os
 
@@ -16,6 +17,12 @@ from ui.main_window import MainWindow
 
 
 def main():
+    if not logging.getLogger().handlers:
+        logging.basicConfig(
+            level=logging.INFO,
+            format="LOG: %(message)s",
+        )
+
     app = QApplication(sys.argv)
     app.setApplicationName("Pegasus Detector")
     app.setApplicationVersion("1.0.0")

@@ -71,6 +71,8 @@ class ReportGenerator:
                     "confidence": f.confidence,
                     "recommendation": f.recommendation,
                     "timestamp": f.timestamp,
+                    "review_status": f.review_status,
+                    "exclude_from_verdict_floor": f.exclude_from_verdict_floor,
                     "ioc": {
                         "value": f.ioc_match.value,
                         "type": f.ioc_match.ioc_type.value,
@@ -79,7 +81,6 @@ class ReportGenerator:
                     } if f.ioc_match else None,
                 }
                 for f in result.findings
-                if f.severity != SeverityLevel.INFO  # Only export meaningful findings
             ],
         }
 
@@ -96,6 +97,7 @@ class ReportGenerator:
         verdict_color = self.SEVERITY_COLORS.get(result.verdict_severity, "#aaa")
         findings_html = self._build_findings_html(result)
         timeline_html = self._build_timeline_html(result)
+        reviewed_safe_html = self._build_reviewed_safe_html(result)
 
         html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -159,6 +161,8 @@ class ReportGenerator:
     padding: 8px 12px; font-size: 11px; color: #7c7c9e; white-space: pre-wrap;
     word-break: break-all; max-height: 100px; overflow: auto; }}
   .f-rec {{ margin-top: 8px; font-size: 11px; color: #ffd700; }}
+  .finding.safe-review {{ border-left-color: #2e7d32; opacity: 0.95; }}
+  .badge.safe {{ background: #2e7d32; color: #fff; }}
   .footer {{ margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--border);
     color: var(--muted); font-size: 11px; }}
 </style>
@@ -193,6 +197,9 @@ class ReportGenerator:
 <div class="section-title">Findings</div>
 {findings_html}
 
+<div class="section-title" style="margin-top:40px">Reviewed &amp; safe (allowlisted)</div>
+{reviewed_safe_html}
+
 <div class="section-title" style="margin-top:40px">Timeline (chronological)</div>
 {timeline_html}
 
@@ -211,10 +218,33 @@ class ReportGenerator:
 
         return path
 
+    def _build_reviewed_safe_html(self, result: ScanResult) -> str:
+        safe = [f for f in result.findings if f.review_status]
+        if not safe:
+            return '<p style="color:#555577">No allowlisted kernel threads or AOSP daemons recorded.</p>'
+        parts = []
+        for f in sorted(safe, key=lambda x: (x.review_status or "", x.title)):
+            ev = ""
+            if f.evidence:
+                short = f.evidence[:400] + ("..." if len(f.evidence) > 400 else "")
+                ev = f'<div class="f-evidence">{short}</div>'
+            parts.append(f"""
+<div class="finding safe-review INFO">
+  <div class="f-header">
+    <span class="badge safe">REVIEWED SAFE</span>
+    <span class="badge INFO">{f.review_status or ""}</span>
+    <span class="f-title">{f.title}</span>
+  </div>
+  <div class="f-detail">{f.detail}</div>
+  {ev}
+</div>""")
+        return "\n".join(parts)
+
     def _build_timeline_html(self, result: ScanResult) -> str:
-        if not result.findings:
+        timeline_src = [f for f in result.findings if not f.review_status]
+        if not timeline_src:
             return '<p style="color:#555577">No findings.</p>'
-        ordered = sorted(result.findings, key=lambda f: f.timestamp or "")
+        ordered = sorted(timeline_src, key=lambda f: f.timestamp or "")
         parts = []
         for f in ordered:
             ts = (f.timestamp or "")[:19].replace("T", " ")
@@ -231,12 +261,20 @@ class ReportGenerator:
         return "\n".join(parts)
 
     def _build_findings_html(self, result: ScanResult) -> str:
-        significant = [f for f in result.findings if f.severity != SeverityLevel.INFO]
-        if not significant:
-            return '<p style="color:#555577">No significant findings.</p>'
+        # Alerts: exclude reviewed-safe and routine INFO summaries (latter appended below).
+        substantive = [
+            f for f in result.findings
+            if f.review_status is None and f.severity != SeverityLevel.INFO
+        ]
+        info_rows = [
+            f for f in result.findings
+            if f.review_status is None and f.severity == SeverityLevel.INFO
+        ]
+        if not substantive and not info_rows:
+            return '<p style="color:#555577">No findings in this section (see Reviewed &amp; safe if applicable).</p>'
 
         parts = []
-        for f in significant:
+        for f in substantive:
             sev = f.severity.value
             evidence_html = ""
             if f.evidence:
@@ -255,6 +293,16 @@ class ReportGenerator:
   <div class="f-detail">{f.detail}</div>
   {evidence_html}
   {rec_html}
+</div>""")
+
+        for f in info_rows:
+            parts.append(f"""
+<div class="finding INFO">
+  <div class="f-header">
+    <span class="badge INFO">INFO</span>
+    <span class="f-title">{f.title}</span>
+  </div>
+  <div class="f-detail">{f.detail}</div>
 </div>""")
 
         return "\n".join(parts)
