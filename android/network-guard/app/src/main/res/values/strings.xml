@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GraphBurn</string>
+    <string name="vpn_notification_channel">VPN Status</string>
+    <string name="vpn_notification_title">GraphBurn active</string>
+    <string name="vpn_notification_text">Filtering %1$d blocked destinations</string>
+    <string name="disclaimer">This tool does NOT prevent zero-click exploits. It is a supplementary research layer. No warranty. See citizenlab.ca for IOC research.</string>
+</resources>

@@ -8,9 +8,17 @@ Built for journalists, activists, human rights defenders, and security researche
 
 ## Option A — Run directly (no install)
 
+**Windows**
 ```bat
 run.bat
 ```
+
+**Linux / macOS**
+```bash
+chmod +x run.sh
+./run.sh
+```
+
 Installs Python dependencies on first run, then launches immediately.
 Requires Python 3.10+ from https://python.org
 
@@ -29,7 +37,7 @@ Requires Python 3.10+ from https://python.org
 
 **1. Install Python dependencies + PyInstaller:**
 ```
-pip install PyQt6 requests pyinstaller
+pip install PyQt6 requests PyYAML pyinstaller
 ```
 
 **2. Generate installer artwork (optional but recommended):**
@@ -77,14 +85,21 @@ pegasus_detector/
 │   └── version_info.txt       # Windows exe version metadata
 ├── core/
 │   ├── adb_manager.py
+│   ├── artifact_scan.py
+│   ├── backup_parser.py
+│   ├── feed_parsers.py
+│   ├── graphite_intel.py
+│   ├── mvt_indicators_index.py
 │   ├── ioc_engine.py
 │   ├── scan_engine.py
+│   ├── text_ioc_matcher.py
 │   └── report_generator.py
 ├── ui/
 │   ├── main_window.py
 │   ├── style.qss
 │   ├── pages/
 │   └── widgets/
+├── android/network-guard/     # Optional Android companion — IOC sinkhole VPN (see README inside)
 ├── data/                      # IoC cache (auto-created)
 └── reports/                   # Exported scan reports (auto-created)
 ```
@@ -98,17 +113,29 @@ pegasus_detector/
 | **Installed Packages** | All APKs vs known malicious package names |
 | **Running Processes** | Active processes vs Pegasus process signatures |
 | **Network Connections** | Active TCP connections & DNS cache vs known C2 infrastructure |
+| **Graphite / Paragon** | Paragon **Graphite** (non-Pegasus): **BIGPRETZEL** log markers, WhatsApp hygiene note, published C2 IoCs; explains blocking limits |
 | **Filesystem Artifacts** | Common Pegasus file drop paths & hidden files |
 | **Logcat Analysis** | System logs for known Pegasus patterns |
 | **System Anomalies** | SELinux status, root indicators, device admin |
+| **APK Hash Analysis** | SHA-256 of user-installed APKs vs hash IoCs |
+| **Bugreport Analysis** | ADB `bugreport` zip — text scan for IoC hits (optional, slow) |
+| **Backup .ab scan** | Extract unencrypted backup tarball — deep file scan for IoCs |
 
 ---
 
 ## IoC Sources
 
-- **Amnesty International Tech** — mvt-project/mvt-indicators
-- **Citizen Lab** — University of Toronto
-- **Lookout Security Intelligence**
+- **Automatic STIX feeds** — On “Update from Network”, the app downloads [mvt-indicators `indicators.yaml`](https://github.com/mvt-project/mvt-indicators/blob/main/indicators.yaml) and pulls every matching `.stix2` URL (Pegasus/Android-focused by default). If the index is unreachable or PyYAML is missing, bundled fallback Amnesty STIX URLs are used instead.
+- **Supplemental CSV** — Citizen Lab Pegasus indicators (not in the YAML index).
+- **Amnesty International Tech**, **Citizen Lab**, **Lookout Security Intelligence** — attribution on individual IoCs follows each feed’s `sources` field from the index.
+
+Set environment variable `PEGASUS_DETECTOR_ALL_MVT_IOCS=1` (or `true`/`yes`) to load **all** STIX campaigns listed in `indicators.yaml`, not only Pegasus/Android-related entries.
+
+---
+
+## Paragon Graphite (separate from Pegasus)
+
+**Graphite** is mercenary spyware from **Paragon Solutions**, not NSO Pegasus. Public research ([Citizen Lab](https://citizenlab.ca/research/first-forensic-confirmation-of-paragons-ios-mercenary-spyware-finds-journalists-targeted/)) describes **zero-click** delivery: on **iOS**, malicious media via **iCloud Link in iMessage** (CVE-2025-43200, fixed **iOS 18.3.1+**); on **Android**, **WhatsApp** campaigns (e.g. group + PDF, since mitigated by WhatsApp). Forensic indicator **BIGPRETZEL** in Android logs is associated with Graphite. **This app cannot block** zero-click exploits; it can only help surface **known** network and log IoCs on **Android via ADB**. Operators use **per-customer infrastructure**, so many infections will not match public IPs.
 
 ---
 
@@ -123,13 +150,13 @@ pegasus_detector/
 
 ## Roadmap
 
-- [ ] Live network IoC feed updates (Amnesty STIX2 parsing)
-- [ ] APK hash computation & comparison
-- [ ] ADB backup extraction & deep analysis
-- [ ] Bugreport parser
-- [ ] Timeline view of artifacts
-- [ ] Automated IoC database versioning
-- [ ] Linux support
+- [x] Live network IoC feed updates (Amnesty STIX2 parsing)
+- [x] APK hash computation & comparison
+- [x] ADB backup extraction & deep analysis
+- [x] Bugreport parser
+- [x] Timeline view of artifacts
+- [x] Automated IoC database versioning
+- [x] Linux support (`./run.sh` — install Android platform-tools separately)
 
 ---
 

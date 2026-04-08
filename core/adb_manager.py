@@ -235,9 +235,28 @@ class ADBManager:
         return result is not None
 
     def get_bugreport(self, serial: str, output_dir: str) -> Optional[str]:
-        """Generate a bugreport zip from the device."""
-        # Stub — will be implemented in scan engine
-        self._emit_status("Bugreport extraction: STUB (not yet implemented)")
+        """Generate a bugreport zip on the host under output_dir. Returns path to .zip or None."""
+        os.makedirs(output_dir, exist_ok=True)
+        out_zip = os.path.join(output_dir, f"bugreport_{serial.replace(':', '_')}.zip")
+        # Modern platform-tools: `adb bugreport <path.zip>` writes the bundle.
+        result = self._run_adb(
+            ["-s", serial, "bugreport", out_zip],
+            timeout=300,
+        )
+        if result is None:
+            return None
+        if os.path.isfile(out_zip) and os.path.getsize(out_zip) > 0:
+            return out_zip
+        # Some devices write a directory or alternate name — look for newest zip
+        try:
+            for name in os.listdir(output_dir):
+                if name.endswith(".zip") and name.startswith("bugreport"):
+                    p = os.path.join(output_dir, name)
+                    if os.path.getsize(p) > 0:
+                        return p
+        except OSError:
+            pass
+        self._emit_error("Bugreport finished but no zip output was found.")
         return None
 
     def get_logcat(self, serial: str, lines: int = 5000) -> Optional[str]:
@@ -246,6 +265,44 @@ class ADBManager:
             ["-s", serial, "logcat", "-d", "-t", str(lines)],
             timeout=60
         )
+
+    def list_packages_with_paths(self, serial: str, third_party_only: bool = True) -> List[Dict[str, str]]:
+        """
+        Return list of {package, path} from `pm list packages -f`.
+        If third_party_only, uses -3 flag (user-installed / non-system).
+        """
+        flag = "pm list packages -3 -f" if third_party_only else "pm list packages -f"
+        result = self.run_shell(serial, flag)
+        if not result:
+            return []
+        rows: List[Dict[str, str]] = []
+        for line in result.splitlines():
+            line = line.strip()
+            if not line.startswith("package:"):
+                continue
+            body = line[len("package:") :]
+            if "=" not in body:
+                continue
+            apk_path, pkg = body.rsplit("=", 1)
+            rows.append({"path": apk_path.strip(), "package": pkg.strip()})
+        return rows
+
+    def hash_remote_file_sha256(self, serial: str, remote_path: str) -> Optional[str]:
+        """Compute SHA-256 of a file on device using common shell utilities."""
+        rp = remote_path.replace("'", "'\\''")
+        commands = [
+            f"sha256sum '{rp}' 2>/dev/null",
+            f"sha256sum {rp} 2>/dev/null",
+            f"toybox sha256sum '{rp}' 2>/dev/null",
+        ]
+        for cmd in commands:
+            out = self.run_shell(serial, cmd, timeout=120)
+            if not out:
+                continue
+            first = out.splitlines()[0].strip().split()
+            if len(first) >= 2 and len(first[0]) == 64:
+                return first[0].lower()
+        return None
 
     def list_packages(self, serial: str) -> List[str]:
         """Return all installed package names."""

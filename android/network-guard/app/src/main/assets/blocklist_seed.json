@@ -1,0 +1,17 @@
+{
+  "_comment": [
+    "Seed IOC list for Network Guard Research.",
+    "Sources: Citizen Lab reporting on mercenary spyware infrastructure.",
+    "46.183.184.91 — cited in Citizen Lab Paragon Graphite research (2024).",
+    "Infrastructure rotates frequently; this is EDUCATIONAL / DEMONSTRATION only.",
+    "Users should update via desktop Pegasus Detector export or 'Update from URL' in a future iteration.",
+    "No warranty. See https://citizenlab.ca for primary research."
+  ],
+  "version": 1,
+  "ips": [
+    "46.183.184.91"
+  ],
+  "domains": [
+    "example-c2-placeholder.invalid"
+  ]
+}

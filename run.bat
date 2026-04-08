@@ -23,13 +23,19 @@ if errorlevel 1 (
 python -c "import PyQt6" >nul 2>&1
 if errorlevel 1 (
     echo  Installing required packages ^(first run only^)...
-    pip install PyQt6 requests --quiet
+    pip install PyQt6 requests PyYAML --quiet
     if errorlevel 1 (
         echo  ERROR: Failed to install packages.
         pause & exit /b 1
     )
     echo  Done.
     echo.
+)
+
+python -c "import yaml" >nul 2>&1
+if errorlevel 1 (
+    echo  Installing PyYAML ^(IoC index^)...
+    pip install PyYAML --quiet
 )
 
 :: Launch app

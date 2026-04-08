@@ -95,6 +95,7 @@ class ReportGenerator:
 
         verdict_color = self.SEVERITY_COLORS.get(result.verdict_severity, "#aaa")
         findings_html = self._build_findings_html(result)
+        timeline_html = self._build_timeline_html(result)
 
         html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -192,6 +193,9 @@ class ReportGenerator:
 <div class="section-title">Findings</div>
 {findings_html}
 
+<div class="section-title" style="margin-top:40px">Timeline (chronological)</div>
+{timeline_html}
+
 <div class="footer">
   Pegasus Detector v1.0.0 &nbsp;|&nbsp; Open Forensics Project &nbsp;|&nbsp;
   IoC sources: Amnesty International Tech, Citizen Lab, Lookout Security<br>
@@ -206,6 +210,25 @@ class ReportGenerator:
             f.write(html)
 
         return path
+
+    def _build_timeline_html(self, result: ScanResult) -> str:
+        if not result.findings:
+            return '<p style="color:#555577">No findings.</p>'
+        ordered = sorted(result.findings, key=lambda f: f.timestamp or "")
+        parts = []
+        for f in ordered:
+            ts = (f.timestamp or "")[:19].replace("T", " ")
+            sev = f.severity.value
+            parts.append(f"""
+<div class="finding {sev}" style="margin-left:24px;border-left:2px solid var(--border);padding-left:16px;">
+  <div class="f-header">
+    <span style="color:var(--muted);font-size:11px;">{ts} UTC</span>
+    <span class="badge {sev}">{sev}</span>
+    <span class="f-title">{f.title}</span>
+  </div>
+  <div class="f-detail">{f.detail}</div>
+</div>""")
+        return "\n".join(parts)
 
     def _build_findings_html(self, result: ScanResult) -> str:
         significant = [f for f in result.findings if f.severity != SeverityLevel.INFO]

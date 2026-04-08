@@ -5,9 +5,7 @@ Fetches, caches, and provides lookup against Amnesty Tech and Citizen Lab IoC fe
 
 import json
 import os
-import hashlib
-import time
-from typing import Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 from dataclasses import dataclass, field
 from enum import Enum
 from datetime import datetime
@@ -60,14 +58,25 @@ class IoCEngine:
     Uses local cache with optional network refresh from known public feeds.
     """
 
-    # Public IoC feed URLs (Amnesty Tech MVT IoCs GitHub)
-    IOC_FEEDS = {
-        IoCSource.AMNESTY_TECH: [
-            "https://raw.githubusercontent.com/mvt-project/mvt-indicators/main/indicators/pegasus.stix2",
-            "https://raw.githubusercontent.com/mvt-project/mvt-indicators/main/indicators/pegasus-domains.txt",
-        ],
+    # Bump when on-disk cache layout changes (triggers optional migration hints).
+    IOC_CACHE_SCHEMA_VERSION = 2
+
+    # STIX feeds are discovered automatically from MVT indicators.yaml (see mvt_indicators_index).
+    # These hardcoded URLs are used only if the index cannot be fetched or PyYAML is missing.
+    IOC_STIX_FALLBACK_URLS: List[Tuple[IoCSource, str]] = [
+        (
+            IoCSource.AMNESTY_TECH,
+            "https://raw.githubusercontent.com/AmnestyTech/investigations/master/2021-07-18_nso/pegasus.stix2",
+        ),
+        (
+            IoCSource.AMNESTY_TECH,
+            "https://raw.githubusercontent.com/AmnestyTech/investigations/master/2023-03-29_android_campaign/malware.stix2",
+        ),
+    ]
+
+    # Feeds not listed in indicators.yaml (plain CSV / text).
+    IOC_SUPPLEMENTAL_FEEDS: Dict[IoCSource, List[str]] = {
         IoCSource.CITIZEN_LAB: [
-            # Citizen Lab publishes IoCs in research reports — curated list
             "https://raw.githubusercontent.com/citizenlab/malware-indicators/master/201508_Pegasus/indicators.csv",
         ],
     }
@@ -134,6 +143,9 @@ class IoCEngine:
         self.on_progress = None   # (pct: int, message: str) -> None
         self.on_error = None      # (error: str) -> None
 
+        self.ioc_database_version: int = 1
+        self.feeds_last_ok: Dict[str, str] = {}
+
         self._load_seed_iocs()
         self._load_cache()
 
@@ -167,6 +179,19 @@ class IoCEngine:
                 confidence=1.0,
             )
             self._add_ioc(ioc)
+
+        from core.graphite_intel import GRAPHITE_SEED_IOCS
+
+        for entry in GRAPHITE_SEED_IOCS:
+            ioc = IoC(
+                value=entry["value"],
+                ioc_type=type_map.get(entry["type"], IoCType.DOMAIN),
+                source=source_map.get(entry.get("source", "MANUAL"), IoCSource.MANUAL),
+                campaign=entry.get("campaign", ""),
+                confidence=0.95,
+            )
+            self._add_ioc(ioc)
+
         self._emit_status(f"Loaded {len(self.iocs)} seed IoCs.")
 
     def _load_cache(self):
@@ -192,15 +217,22 @@ class IoCEngine:
                 if self._add_ioc(ioc):
                     loaded += 1
             self._emit_status(f"Loaded {loaded} additional IoCs from cache.")
+            self.ioc_database_version = int(data.get("ioc_database_version", 1))
+            feeds = data.get("feeds_last_ok")
+            if isinstance(feeds, dict):
+                self.feeds_last_ok = {str(k): str(v) for k, v in feeds.items()}
         except Exception as e:
             self._emit_error(f"Cache load error: {e}")
 
     def _save_cache(self):
         """Persist IoC list to disk cache."""
         data = {
-            "version": "1.0",
+            "schema_version": self.IOC_CACHE_SCHEMA_VERSION,
+            "version": "2.0",
+            "ioc_database_version": self.ioc_database_version,
             "updated": datetime.utcnow().isoformat(),
             "count": len(self.iocs),
+            "feeds_last_ok": self.feeds_last_ok,
             "iocs": [
                 {
                     "value": ioc.value,
@@ -246,16 +278,173 @@ class IoCEngine:
 
         return True
 
+    def merge_feed_entries(self, entries: List[Dict[str, Any]]) -> int:
+        """Add parsed feed rows; returns count of newly added IoCs."""
+        type_map = {
+            "domain": IoCType.DOMAIN,
+            "ip": IoCType.IP_ADDRESS,
+            "process": IoCType.PROCESS_NAME,
+            "package": IoCType.PACKAGE_NAME,
+            "filepath": IoCType.FILE_PATH,
+            "hash_md5": IoCType.FILE_HASH_MD5,
+            "hash_sha256": IoCType.FILE_HASH_SHA256,
+            "cert_hash": IoCType.CERTIFICATE_HASH,
+            "url": IoCType.URL,
+            "email": IoCType.EMAIL,
+        }
+        source_map = {
+            "AMNESTY_TECH": IoCSource.AMNESTY_TECH,
+            "CITIZEN_LAB": IoCSource.CITIZEN_LAB,
+            "LOOKOUT": IoCSource.LOOKOUT,
+            "MANUAL": IoCSource.MANUAL,
+        }
+        added = 0
+        for entry in entries:
+            raw_type = (entry.get("type") or "domain").lower()
+            ioc_type = type_map.get(raw_type, IoCType.DOMAIN)
+            src_key = entry.get("source") or "MANUAL"
+            if isinstance(src_key, IoCSource):
+                src = src_key
+            else:
+                src = source_map.get(str(src_key).upper(), IoCSource.MANUAL)
+            val = str(entry.get("value", "")).strip()
+            if not val:
+                continue
+            ioc = IoC(
+                value=val,
+                ioc_type=ioc_type,
+                source=src,
+                description=str(entry.get("description", ""))[:2000],
+                confidence=float(entry.get("confidence", 0.9)),
+                campaign=str(entry.get("campaign", "")),
+                last_seen=datetime.utcnow().isoformat(),
+            )
+            if self._add_ioc(ioc):
+                added += 1
+        return added
+
     def update_from_network(self) -> bool:
-        """
-        Fetch latest IoCs from remote feeds.
-        STUB — requires network access. Will be implemented with requests library.
-        """
-        self._emit_status("Network IoC update: checking feeds...")
-        # TODO: Implement with requests library
-        # For each feed URL, fetch, parse (STIX2 / plain text / CSV), add new IoCs
-        # Then call self._save_cache()
-        self._emit_status("Network update STUB — not yet implemented. Using seed IoCs.")
+        """Fetch latest IoCs from remote feeds (STIX2, domain lists, CSV)."""
+        try:
+            import requests
+        except ImportError:
+            self._emit_error("requests library not installed. Run: pip install requests")
+            return False
+
+        from core.feed_parsers import (
+            guess_format_from_url,
+            parse_citizenlab_csv,
+            parse_domain_list,
+            parse_stix2_json,
+        )
+        from core.mvt_indicators_index import (
+            MVT_INDICATORS_YAML_URL,
+            fetch_stix_feeds_from_index,
+        )
+
+        self._emit_status("Network IoC update: fetching MVT indicators index…")
+        headers = {
+            "User-Agent": "PegasusDetector/1.0 (+https://github.com/mvt-project/mvt-indicators)"
+        }
+        pegasus_focus = os.environ.get("PEGASUS_DETECTOR_ALL_MVT_IOCS", "").lower() not in (
+            "1",
+            "true",
+            "yes",
+        )
+        session = requests.Session()
+        index_feeds, index_err = fetch_stix_feeds_from_index(
+            session,
+            headers,
+            pegasus_android_focus=pegasus_focus,
+            timeout=60,
+        )
+
+        urls: List[Tuple[IoCSource, str, Optional[str]]] = []
+        if index_feeds:
+            self._emit_status(
+                f"Automatic index: {len(index_feeds)} STIX feed(s) "
+                f"({'Pegasus/Android focus' if pegasus_focus else 'all campaigns'})."
+            )
+            self.feeds_last_ok[MVT_INDICATORS_YAML_URL] = datetime.utcnow().isoformat()
+            for src, url, name in index_feeds:
+                urls.append((src, url, name))
+        else:
+            self._emit_status(index_err or "Index empty — using fallback STIX URLs.")
+            for src, url in self.IOC_STIX_FALLBACK_URLS:
+                urls.append((src, url, None))
+
+        for source, feed_list in self.IOC_SUPPLEMENTAL_FEEDS.items():
+            for url in feed_list:
+                urls.append((source, url, None))
+
+        seen_url: Set[str] = set()
+        deduped: List[Tuple[IoCSource, str, Optional[str]]] = []
+        for src, url, label in urls:
+            if url in seen_url:
+                continue
+            seen_url.add(url)
+            deduped.append((src, url, label))
+        urls = deduped
+
+        total = len(urls)
+        if total == 0:
+            return False
+
+        new_total = 0
+        any_ok = False
+
+        for idx, (src_enum, url, feed_label) in enumerate(urls):
+            pct = int((idx / max(total, 1)) * 100)
+            self._emit_progress(pct, f"Fetching feed {idx + 1}/{total}...")
+
+            try:
+                r = session.get(url, timeout=90, headers=headers)
+                r.raise_for_status()
+                text = r.text
+            except Exception as e:
+                self._emit_error(f"Feed failed ({url}): {e}")
+                continue
+
+            fmt = guess_format_from_url(url)
+            source_key = src_enum.name
+            default_camp = (feed_label or "")[:180] if feed_label else ""
+            if not default_camp:
+                default_camp = "Citizen Lab" if src_enum == IoCSource.CITIZEN_LAB else "Pegasus"
+
+            entries: List[Dict[str, Any]] = []
+            if fmt == "stix2":
+                entries = parse_stix2_json(text, source_key, default_campaign=default_camp)
+            elif fmt == "csv":
+                entries = parse_citizenlab_csv(text, source_key, default_campaign=default_camp)
+            else:
+                entries = parse_domain_list(text, source_key, campaign=default_camp)
+
+            for e in entries:
+                e["source"] = source_key
+
+            added = self.merge_feed_entries(entries)
+            new_total += added
+            any_ok = True
+            self.feeds_last_ok[url] = datetime.utcnow().isoformat()
+            self._emit_status(f"Parsed {url.split('/')[-1]}: +{added} new IoCs (this feed).")
+
+        self._emit_progress(100, "IoC update complete.")
+
+        if any_ok and new_total > 0:
+            self.ioc_database_version += 1
+            self._save_cache()
+            self._emit_status(
+                f"Network update complete. Added {new_total} new IoCs. "
+                f"Database version is now {self.ioc_database_version}."
+            )
+            return True
+
+        if any_ok:
+            self._save_cache()
+            self._emit_status("Network update complete. No new IoCs (already up to date).")
+            return True
+
+        self._emit_status("Network update finished with errors — using existing IoC set.")
         return False
 
     def get_stats(self) -> Dict[str, int]:

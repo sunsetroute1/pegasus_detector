@@ -30,10 +30,10 @@ class AboutPage(QWidget):
             ("How it works",
              "The tool connects to your Android device via USB using ADB (Android Debug Bridge) "
              "and performs multiple forensic checks: installed packages, running processes, "
-             "network connections, filesystem artifacts, system logs, and system state anomalies. "
-             "All results are matched against a curated database of Pegasus Indicators of "
-             "Compromise (IoCs) sourced from Amnesty International Tech, Citizen Lab, and "
-             "Lookout Security."),
+             "network connections, Paragon Graphite–specific log markers (e.g. BIGPRETZEL), "
+             "filesystem artifacts, system logs, and system state anomalies. "
+             "Results are matched against Pegasus IoCs and a small set of public Graphite/Paragon "
+             "indicators from Citizen Lab reporting. This app does not block malware."),
 
             ("Important limitations",
              "No tool can guarantee 100% detection of Pegasus. The spyware is engineered by a "

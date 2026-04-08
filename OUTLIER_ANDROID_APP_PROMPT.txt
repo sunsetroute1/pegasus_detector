@@ -1,0 +1,33 @@
+OUTLIER / CLAUDE — NATIVE ANDROID “IOC AWARE” NETWORK GUARD (VPN SERVICE)
+
+CONTEXT FOR HUMAN IN CURSOR
+- Desktop app: Pegasus Detector (Python/PyQt, ADB). Companion Android app blocks known-bad IPs/domains via local VPN (no root). This does NOT stop zero-click exploits; it is a supplementary layer + education UI.
+- Your code will be copy/pasted back to Cursor in chunks. Keep each reply under ~350 lines of code OR one Gradle module at a time. End each chunk with: `// END_CHUNK file=relative/path`
+
+GOAL
+- Kotlin + Jetpack Compose (or XML if you justify it), minSdk 26, targetSdk 34+.
+- VpnService-based local VPN: forward allowed traffic; drop or sinkhole connections to blocklist destinations (IPs + optional domain list resolved to IPs periodically).
+- Blocklist: ship a small bundled JSON (seed from same public IoCs spirit as desktop: mercenary spyware C2 samples — document sources in README). Plus “import JSON from file” (SAF) and optional “paste URL” fetch with user consent.
+- UI: toggle on/off, status, last update time, rule count, link to Citizen Lab / limitations disclaimer (no warranty, not zero-click protection).
+- Permissions: VPN (system dialog), FOREGROUND_SERVICE, POST_NOTIFICATIONS where needed, INTERNET.
+
+CONSTRAINTS
+- No calling home except user-initiated “update list from URL.”
+- No collection of user traffic content; only connection metadata for debug OFF by default.
+- Play Store: if targeting Play, avoid “spyware” in title; use neutral name e.g. “Network Guard Research” + clear description.
+
+DELIVER IN THIS ORDER (separate Outlier messages if needed)
+1) Project tree + `settings.gradle.kts`, root `build.gradle.kts`, app `build.gradle.kts`, `AndroidManifest.xml`.
+2) `BlocklistRepository` + bundled `assets/blocklist_seed.json` schema `{ "version": 1, "ips": ["x.x.x.x"], "domains": ["example.com"] }`.
+3) `VpnService` implementation + `Builder` + packet handling OR simple “allow all except block TCP to listed IPs” approach (document tradeoff).
+4) Compose UI: MainScreen, ViewModel, Application class.
+5) README for Android folder: build, sideload, limitations, how Cursor will merge with pegasus_detector repo (suggest path `android/network-guard/`).
+
+FIRST MESSAGE FROM YOU (OUTLIER)
+- Output only items (1) with minimal comments. No essays.
+
+REFERENCE IOCS (SEED EXAMPLES — VERIFY BEFORE SHIP)
+- Paragon Graphite public case IP cited in Citizen Lab reporting: 46.183.184.91 (infrastructure rotates; educational only).
+- Add comment in JSON: users must run “Update from Network” in desktop tool export in a future iteration; for now static seed is OK.
+
+When pasting back to Cursor, prefix each chunk with the filename in a single line: `### FILE: path`

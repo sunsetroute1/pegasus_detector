@@ -5,14 +5,15 @@ Scan Page — Scan configuration, progress tracking, and live findings feed.
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QFrame, QProgressBar, QScrollArea,
-    QCheckBox, QSizePolicy, QTextEdit
+    QCheckBox, QSizePolicy, QTextEdit, QLineEdit,
+    QFileDialog, QMessageBox,
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QThread, pyqtSlot, QMetaObject, Q_ARG
 from PyQt6.QtGui import QFont, QColor
 
 from core.adb_manager import ADBManager, AndroidDevice
 from core.ioc_engine import IoCEngine
-from core.scan_engine import ScanEngine, ScanResult, Finding, SeverityLevel
+from core.scan_engine import ScanEngine, ScanResult, Finding, SeverityLevel, ScanOptions
 
 
 SEVERITY_COLORS = {
@@ -110,24 +111,44 @@ class ScanPage(QWidget):
         checks_title.setObjectName("sectionLabel")
         checks_layout.addWidget(checks_title)
 
-        checks_row = QHBoxLayout()
         self._check_boxes = {}
         modules = [
-            ("packages", "Installed Packages"),
-            ("processes", "Running Processes"),
-            ("network", "Network Connections"),
-            ("filesystem", "Filesystem Artifacts"),
-            ("logcat", "Logcat Analysis"),
-            ("system", "System Anomalies"),
+            ("packages", "Installed Packages", True),
+            ("processes", "Running Processes", True),
+            ("network", "Network Connections", True),
+            ("graphite", "Graphite / Paragon", True),
+            ("filesystem", "Filesystem Artifacts", True),
+            ("system", "System Anomalies", True),
+            ("apk_hashes", "APK Hash Analysis", True),
+            ("bugreport", "Bugreport (slow)", False),
+            ("backup", "Backup .ab deep scan", False),
         ]
-        for key, label in modules:
+        row_a = QHBoxLayout()
+        row_b = QHBoxLayout()
+        for i, (key, label, default_on) in enumerate(modules):
             cb = QCheckBox(label)
-            cb.setChecked(True)
+            cb.setChecked(default_on)
             cb.setObjectName("moduleCheck")
             self._check_boxes[key] = cb
-            checks_row.addWidget(cb)
+            (row_a if i < 5 else row_b).addWidget(cb)
+        checks_layout.addLayout(row_a)
+        checks_layout.addLayout(row_b)
 
-        checks_layout.addLayout(checks_row)
+        backup_row = QHBoxLayout()
+        backup_row.setSpacing(10)
+        backup_lbl = QLabel("Backup file (.ab, unencrypted):")
+        backup_lbl.setObjectName("pageSubtitle")
+        self._backup_edit = QLineEdit()
+        self._backup_edit.setObjectName("searchField")
+        self._backup_edit.setPlaceholderText("Optional — required only if “Backup .ab deep scan” is enabled")
+        backup_browse = QPushButton("Browse…")
+        backup_browse.setObjectName("secondaryBtn")
+        backup_browse.clicked.connect(self._browse_backup)
+        backup_row.addWidget(backup_lbl)
+        backup_row.addWidget(self._backup_edit, stretch=1)
+        backup_row.addWidget(backup_browse)
+        checks_layout.addLayout(backup_row)
+
         layout.addWidget(checks_frame)
         layout.addSpacing(20)
 
@@ -221,8 +242,22 @@ class ScanPage(QWidget):
         )
         self._scan_btn.setEnabled(True)
 
+    def _browse_backup(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Android backup (.ab)",
+            "",
+            "Android Backup (*.ab);;All files (*.*)",
+        )
+        if path:
+            self._backup_edit.setText(path)
+
     def _start_scan(self):
         if not self._device:
+            return
+        enabled = {k for k, cb in self._check_boxes.items() if cb.isChecked()}
+        if not enabled:
+            QMessageBox.warning(self, "Scan", "Select at least one scan module.")
             return
         self._is_scanning = True
         self._scan_btn.setEnabled(False)
@@ -230,7 +265,11 @@ class ScanPage(QWidget):
         self._cancel_btn.show()
         self._clear_feed()
         self._set_progress(0, "Initializing scan...")
-        self._scan_thread = self.engine.start_scan(self._device)
+        opts = ScanOptions(
+            enabled_modules=enabled,
+            backup_ab_path=self._backup_edit.text().strip() or None,
+        )
+        self._scan_thread = self.engine.start_scan(self._device, opts)
 
     def _cancel_scan(self):
         self.engine.cancel()

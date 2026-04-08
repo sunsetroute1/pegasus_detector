@@ -6,12 +6,12 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QFrame, QScrollArea, QTabWidget,
     QTableWidget, QTableWidgetItem, QHeaderView,
-    QTextEdit, QFileDialog, QSizePolicy
+    QTextEdit, QFileDialog, QSizePolicy,
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFont, QColor
 
-from core.scan_engine import ScanResult, Finding, SeverityLevel
+from core.scan_engine import ScanResult, Finding, SeverityLevel, ScanStatus
 from core.report_generator import ReportGenerator
 
 
@@ -29,6 +29,8 @@ VERDICT_COLORS = {
     "ANOMALIES DETECTED": "#ffd700",
     "LOW RISK": "#00bfff",
     "NO INDICATORS FOUND": "#00d4aa",
+    "SCAN FAILED": "#ff3b3b",
+    "SCAN CANCELLED": "#ffd700",
 }
 
 
@@ -225,38 +227,79 @@ class ResultsPage(QWidget):
         layout.addWidget(findings_label)
         layout.addSpacing(8)
 
+        self._findings_tabs = QTabWidget()
+        self._findings_tabs.setObjectName("findingsTabs")
+
+        # Tab 1: severity order (default)
+        sev_tab = QWidget()
+        sev_outer = QVBoxLayout(sev_tab)
+        sev_outer.setContentsMargins(0, 0, 0, 0)
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
         self._scroll.setObjectName("findingsScroll")
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-
         self._findings_container = QWidget()
         self._findings_layout = QVBoxLayout(self._findings_container)
         self._findings_layout.setContentsMargins(0, 0, 0, 0)
         self._findings_layout.setSpacing(10)
         self._findings_layout.addStretch()
-
         self._empty_lbl = QLabel("Run a scan to see results here.")
         self._empty_lbl.setObjectName("emptyLabel")
         self._empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._findings_layout.insertWidget(0, self._empty_lbl)
-
         self._scroll.setWidget(self._findings_container)
-        layout.addWidget(self._scroll)
+        sev_outer.addWidget(self._scroll)
+        self._findings_tabs.addTab(sev_tab, "By severity")
+
+        # Tab 2: chronological timeline
+        time_tab = QWidget()
+        time_outer = QVBoxLayout(time_tab)
+        time_outer.setContentsMargins(0, 0, 0, 0)
+        self._timeline_scroll = QScrollArea()
+        self._timeline_scroll.setWidgetResizable(True)
+        self._timeline_scroll.setObjectName("timelineScroll")
+        self._timeline_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._timeline_container = QWidget()
+        self._timeline_layout = QVBoxLayout(self._timeline_container)
+        self._timeline_layout.setContentsMargins(0, 0, 0, 0)
+        self._timeline_layout.setSpacing(16)
+        self._timeline_layout.addStretch()
+        self._timeline_empty = QLabel("Timeline appears after a scan.")
+        self._timeline_empty.setObjectName("emptyLabel")
+        self._timeline_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._timeline_layout.insertWidget(0, self._timeline_empty)
+        self._timeline_scroll.setWidget(self._timeline_container)
+        time_outer.addWidget(self._timeline_scroll)
+        self._findings_tabs.addTab(time_tab, "Timeline")
+
+        layout.addWidget(self._findings_tabs)
 
     def load_result(self, result: ScanResult):
         self._result = result
         self._verdict.update(result)
 
+        status_note = ""
+        if result.status == ScanStatus.ERROR:
+            status_note = "  ·  Status: error"
+        elif result.status == ScanStatus.CANCELLED:
+            status_note = "  ·  Status: cancelled"
+
         self._subtitle.setText(
             f"Device: {result.device.display_name}  ·  "
             f"Scan ID: {result.scan_id}  ·  "
             f"Completed: {result.completed_at[:19].replace('T', ' ')} UTC"
+            f"{status_note}"
         )
 
-        # Clear old findings
+        # Clear old findings (severity tab)
         while self._findings_layout.count() > 1:
             item = self._findings_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+
+        # Clear timeline tab
+        while self._timeline_layout.count() > 1:
+            item = self._timeline_layout.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
 
@@ -266,6 +309,7 @@ class ResultsPage(QWidget):
             SeverityLevel.MEDIUM: 2, SeverityLevel.LOW: 3, SeverityLevel.INFO: 4
         }
         sorted_findings = sorted(result.findings, key=lambda f: order.get(f.severity, 5))
+        timeline_findings = sorted(result.findings, key=lambda f: f.timestamp or "")
 
         if sorted_findings:
             self._empty_lbl.hide()
@@ -277,6 +321,36 @@ class ResultsPage(QWidget):
         else:
             self._empty_lbl.setText("No findings from this scan.")
             self._empty_lbl.show()
+
+        if timeline_findings:
+            self._timeline_empty.hide()
+            for finding in timeline_findings:
+                row = QFrame()
+                row.setObjectName("timelineRow")
+                rlay = QHBoxLayout(row)
+                rlay.setContentsMargins(0, 0, 0, 0)
+                rlay.setSpacing(16)
+                ts = finding.timestamp[:19].replace("T", " ") if finding.timestamp else "—"
+                ts_lbl = QLabel(ts)
+                ts_lbl.setObjectName("timelineTs")
+                ts_lbl.setFixedWidth(140)
+                ts_lbl.setStyleSheet("color: #7c7c9e; font-size: 11px;")
+                dot = QFrame()
+                dot.setFixedSize(10, 10)
+                color = SEVERITY_COLORS.get(finding.severity, "#555577")
+                dot.setStyleSheet(
+                    f"background: {color}; border-radius: 5px; border: none;"
+                )
+                card = FindingDetailCard(finding)
+                rlay.addWidget(ts_lbl)
+                rlay.addWidget(dot, alignment=Qt.AlignmentFlag.AlignTop)
+                rlay.addWidget(card, stretch=1)
+                self._timeline_layout.insertWidget(
+                    self._timeline_layout.count() - 1, row
+                )
+        else:
+            self._timeline_empty.setText("No findings to show on the timeline.")
+            self._timeline_empty.show()
 
         self._export_json_btn.setEnabled(True)
         self._export_html_btn.setEnabled(True)

@@ -3,15 +3,24 @@ Scan Engine — Orchestrates all forensic checks against a connected Android dev
 Coordinates ADB data collection, IoC matching, and result aggregation.
 """
 
+import os
+import shutil
+import tempfile
 import threading
-import time
-from typing import List, Optional, Dict, Any, Callable
+from typing import List, Optional, Dict, Any, Callable, Set, Type, Tuple
 from dataclasses import dataclass, field
 from enum import Enum
 from datetime import datetime
 
 from core.adb_manager import ADBManager, AndroidDevice
-from core.ioc_engine import IoCEngine, IoCMatch, IoC
+from core.ioc_engine import IoCEngine, IoC
+
+
+@dataclass
+class ScanOptions:
+    """Per-run scan configuration from the UI."""
+    enabled_modules: Optional[Set[str]] = None  # None = all registered modules
+    backup_ab_path: Optional[str] = None        # Local path to Android Backup .ab file
 
 
 class ScanStatus(Enum):
@@ -56,6 +65,7 @@ class ScanResult:
     checks_run: List[str] = field(default_factory=list)
     checks_failed: List[str] = field(default_factory=list)
     raw_data: Dict[str, Any] = field(default_factory=dict)  # Full raw output per check
+    scan_options: Optional[ScanOptions] = None
 
     @property
     def critical_count(self) -> int:
@@ -71,6 +81,10 @@ class ScanResult:
 
     @property
     def overall_verdict(self) -> str:
+        if self.status == ScanStatus.ERROR:
+            return "SCAN FAILED"
+        if self.status == ScanStatus.CANCELLED:
+            return "SCAN CANCELLED"
         if self.critical_count > 0:
             return "LIKELY COMPROMISED"
         elif self.high_count > 0:
@@ -84,6 +98,10 @@ class ScanResult:
 
     @property
     def verdict_severity(self) -> SeverityLevel:
+        if self.status == ScanStatus.ERROR:
+            return SeverityLevel.MEDIUM
+        if self.status == ScanStatus.CANCELLED:
+            return SeverityLevel.LOW
         if self.critical_count > 0:
             return SeverityLevel.CRITICAL
         elif self.high_count > 0:
@@ -483,6 +501,274 @@ class SystemAnomalyCheck(ScanCheck):
         return findings
 
 
+class GraphiteParagonScanCheck(ScanCheck):
+    """
+    Paragon Graphite (non-Pegasus): log markers, WhatsApp context, defense notes.
+    Published C2 IoCs are also matched by the generic network module when present in the IoC DB.
+    """
+
+    name = "Graphite / Paragon"
+    description = "Paragon Graphite indicators (BIGPRETZEL logs, WhatsApp hygiene, blocking limits)"
+
+    def run(self, device: AndroidDevice, result: ScanResult) -> List[Finding]:
+        from core.graphite_intel import (
+            BLOCKING_REALITY,
+            GRAPHITE_LOG_MARKERS,
+        )
+
+        findings: List[Finding] = []
+        result.checks_run.append(self.name)
+
+        logcat = self.adb.get_logcat(device.serial, lines=25000)
+        saw_marker = False
+        if logcat:
+            result.raw_data["graphite_logcat_sample"] = logcat[:60000]
+            for marker, description in GRAPHITE_LOG_MARKERS:
+                m_upper = marker.upper()
+                matches = [ln for ln in logcat.splitlines() if m_upper in ln.upper()]
+                if matches:
+                    saw_marker = True
+                    hit = self._graphite_ioc_for_marker()
+                    findings.append(self._finding(
+                        SeverityLevel.CRITICAL,
+                        f"Graphite-associated log marker: {marker}",
+                        description,
+                        evidence="\n".join(matches[:8]),
+                        ioc_match=hit,
+                        confidence=0.92,
+                        recommendation="Preserve device for forensic analysis. Contact Citizen Lab–aligned experts or "
+                        "Access Now Digital Security Helpline. Do not rely on this scan alone.",
+                    ))
+            if not saw_marker:
+                findings.append(self._finding(
+                    SeverityLevel.INFO,
+                    "No Graphite log markers in sampled buffers",
+                    "No BIGPRETZEL-style strings in the captured log window. Android logs rotate; absence does not exclude "
+                    "Paragon Graphite or other mercenary spyware.",
+                ))
+        else:
+            findings.append(self._finding(
+                SeverityLevel.INFO,
+                "Extended logcat unavailable for Graphite scan",
+                "Could not read logs for BIGPRETZEL-style markers.",
+            ))
+
+        has_wa = self.adb.run_shell(device.serial, "pm path com.whatsapp 2>/dev/null")
+        wa = None
+        if has_wa and "package:" in has_wa:
+            wa = self.adb.run_shell(device.serial, "dumpsys package com.whatsapp 2>/dev/null | head -120")
+        if wa and "versionName" in wa:
+            result.raw_data["whatsapp_dumpsys_head"] = wa[:8000]
+            findings.append(self._finding(
+                SeverityLevel.INFO,
+                "WhatsApp present — Graphite Android context",
+                "Public reporting describes Graphite delivery via WhatsApp (group + PDF, zero-click, since mitigated by "
+                "WhatsApp). Keep WhatsApp and the OS fully updated; review unknown group invites.",
+                evidence=wa[:1200],
+                confidence=0.15,
+                recommendation="If Meta/WhatsApp sent a spyware notification, treat it as high priority.",
+            ))
+
+        findings.append(self._finding(
+            SeverityLevel.INFO,
+            "Graphite vs Pegasus; blocking limits",
+            f"{BLOCKING_REALITY} iOS zero-click for Graphite used iMessage/iCloud Links (CVE-2025-43200; patch iOS 18.3.1+). "
+            "This tool targets Android via ADB.",
+            confidence=0.1,
+            recommendation="See Citizen Lab reports on Paragon Graphite for background.",
+        ))
+
+        return findings
+
+    def _graphite_ioc_for_marker(self):
+        """Attach a representative IoC for report export when log matches."""
+        hit_ip = self.ioc.check_ip("46.183.184.91")
+        if hit_ip:
+            return hit_ip
+        return None
+
+
+class ApkHashScanCheck(ScanCheck):
+    name = "APK Hash Analysis"
+    description = "SHA-256 hash of user-installed APKs compared to known malicious hashes"
+    MAX_PACKAGES = 200
+
+    def run(self, device: AndroidDevice, result: ScanResult) -> List[Finding]:
+        findings = []
+        result.checks_run.append(self.name)
+        rows = self.adb.list_packages_with_paths(device.serial, third_party_only=True)
+        result.raw_data["apk_hash_targets"] = len(rows)
+
+        if not rows:
+            findings.append(self._finding(
+                SeverityLevel.INFO,
+                "No user APK paths retrieved",
+                "Could not list third-party packages or none installed.",
+            ))
+            return findings
+
+        truncated = len(rows) > self.MAX_PACKAGES
+        to_scan = rows[: self.MAX_PACKAGES]
+        matched = 0
+
+        for row in to_scan:
+            pkg = row["package"]
+            apk_path = row["path"]
+            digest = self.adb.hash_remote_file_sha256(device.serial, apk_path)
+            if not digest:
+                continue
+            key = f"apk_sha256:{pkg}"
+            if key not in result.raw_data:
+                result.raw_data[key] = digest
+            hit = self.ioc.check_hash(digest)
+            if hit:
+                matched += 1
+                findings.append(self._finding(
+                    SeverityLevel.CRITICAL,
+                    f"Malicious APK hash: {pkg}",
+                    f"SHA-256 matches known Pegasus-related indicator from {hit.source.value}. "
+                    f"Campaign: {hit.campaign}",
+                    evidence=f"{apk_path}\nSHA-256: {digest}",
+                    ioc_match=hit,
+                    confidence=0.98,
+                    recommendation="Quarantine device. Do not use. Seek professional forensics.",
+                ))
+
+        if truncated:
+            findings.append(self._finding(
+                SeverityLevel.INFO,
+                f"APK hashing capped at {self.MAX_PACKAGES} packages",
+                f"{len(rows)} user packages detected; only the first {self.MAX_PACKAGES} were hashed for performance.",
+            ))
+
+        if matched == 0:
+            findings.append(self._finding(
+                SeverityLevel.INFO,
+                f"No malicious APK hashes ({len(to_scan)} packages hashed)",
+                "SHA-256 of user-installed APKs did not match known hash IoCs.",
+            ))
+
+        return findings
+
+
+class BugreportScanCheck(ScanCheck):
+    name = "Bugreport Analysis"
+    description = "Generate ADB bugreport archive and scan text payloads for IoC matches"
+
+    def run(self, device: AndroidDevice, result: ScanResult) -> List[Finding]:
+        findings = []
+        result.checks_run.append(self.name)
+        work = tempfile.mkdtemp(prefix="pd_bugreport_")
+        result.raw_data["bugreport_workdir"] = work
+        try:
+            zip_path = self.adb.get_bugreport(device.serial, work)
+            if not zip_path:
+                findings.append(self._finding(
+                    SeverityLevel.INFO,
+                    "Bugreport not available",
+                    "ADB did not produce a bugreport zip. Device policy or adb version may block capture.",
+                ))
+                return findings
+
+            result.raw_data["bugreport_zip"] = zip_path
+            from core.artifact_scan import scan_zip_for_iocs
+
+            hits = scan_zip_for_iocs(zip_path, self.ioc, max_hits_total=100)
+            if not hits:
+                findings.append(self._finding(
+                    SeverityLevel.INFO,
+                    "Bugreport scan clean",
+                    "No Pegasus IoC matches found in bugreport text payloads.",
+                ))
+                return findings
+
+            max_findings = 30
+            for member, snippet, hit_ioc in hits[:max_findings]:
+                findings.append(self._finding(
+                    SeverityLevel.HIGH,
+                    f"IoC in bugreport: {hit_ioc.value}",
+                    f"Matched {hit_ioc.ioc_type.value} from {hit_ioc.source.value} inside `{member}`.",
+                    evidence=snippet,
+                    ioc_match=hit_ioc,
+                    confidence=min(0.9, hit_ioc.confidence),
+                    recommendation="Preserve bugreport archive. Escalate to forensic analyst.",
+                ))
+            if len(hits) > max_findings:
+                findings.append(self._finding(
+                    SeverityLevel.INFO,
+                    "Bugreport hits truncated",
+                    f"Showing first {max_findings} IoC matches; {len(hits) - max_findings} additional raw hits omitted.",
+                ))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+        return findings
+
+
+class BackupArtifactScanCheck(ScanCheck):
+    name = "Backup Extraction"
+    description = "Extract unencrypted ADB backup (.ab) and deep-scan files for IoC matches"
+
+    def run(self, device: AndroidDevice, result: ScanResult) -> List[Finding]:
+        findings = []
+        result.checks_run.append(self.name)
+        opts = result.scan_options
+        path = opts.backup_ab_path if opts else None
+
+        if not path or not os.path.isfile(path):
+            findings.append(self._finding(
+                SeverityLevel.INFO,
+                "Backup analysis skipped",
+                "No local .ab file selected. Use Browse on the Scan page to attach an unencrypted backup.",
+            ))
+            return findings
+
+        from core.backup_parser import parse_android_backup
+        from core.artifact_scan import scan_directory_for_iocs
+
+        tmp, msg = parse_android_backup(path)
+        if not tmp:
+            findings.append(self._finding(
+                SeverityLevel.INFO,
+                "Backup extraction failed",
+                msg,
+            ))
+            return findings
+
+        result.raw_data["backup_extract_msg"] = msg
+        try:
+            hits = scan_directory_for_iocs(tmp, self.ioc, max_files=500, max_hits_total=100)
+            if not hits:
+                findings.append(self._finding(
+                    SeverityLevel.INFO,
+                    "Backup deep scan clean",
+                    "Extracted backup contents showed no Pegasus IoC matches in scanned text files.",
+                ))
+                return findings
+
+            max_findings = 30
+            for rel, snippet, hit_ioc in hits[:max_findings]:
+                findings.append(self._finding(
+                    SeverityLevel.HIGH,
+                    f"IoC in backup: {hit_ioc.value}",
+                    f"Matched {hit_ioc.ioc_type.value} from {hit_ioc.source.value} in `{rel}`.",
+                    evidence=snippet,
+                    ioc_match=hit_ioc,
+                    confidence=min(0.85, hit_ioc.confidence),
+                    recommendation="Preserve backup file. Do not restore onto a production device.",
+                ))
+            if len(hits) > max_findings:
+                findings.append(self._finding(
+                    SeverityLevel.INFO,
+                    "Backup hits truncated",
+                    f"Showing first {max_findings} IoC matches; {len(hits) - max_findings} additional raw hits omitted.",
+                ))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+        return findings
+
+
 # ─── Scan Engine Orchestrator ────────────────────────────────────────────────
 
 class ScanEngine:
@@ -490,13 +776,18 @@ class ScanEngine:
     Orchestrates all scan checks, manages threading, and aggregates results.
     """
 
-    CHECKS = [
-        PackageScanCheck,
-        ProcessScanCheck,
-        NetworkScanCheck,
-        FileSystemScanCheck,
-        LogcatScanCheck,
-        SystemAnomalyCheck,
+    # module_key → check class (order defines execution order)
+    CHECK_MODULES: List[Tuple[str, Type[ScanCheck]]] = [
+        ("packages", PackageScanCheck),
+        ("processes", ProcessScanCheck),
+        ("network", NetworkScanCheck),
+        ("graphite", GraphiteParagonScanCheck),
+        ("filesystem", FileSystemScanCheck),
+        ("logcat", LogcatScanCheck),
+        ("system", SystemAnomalyCheck),
+        ("apk_hashes", ApkHashScanCheck),
+        ("bugreport", BugreportScanCheck),
+        ("backup", BackupArtifactScanCheck),
     ]
 
     def __init__(self, adb: ADBManager, ioc: IoCEngine):
@@ -504,6 +795,7 @@ class ScanEngine:
         self.ioc = ioc
         self.status = ScanStatus.IDLE
         self._cancel_event = threading.Event()
+        self._scan_options: ScanOptions = ScanOptions()
 
         # Callbacks
         self.on_progress: Optional[Callable[[int, str], None]] = None   # (pct, message)
@@ -511,9 +803,14 @@ class ScanEngine:
         self.on_complete: Optional[Callable[[ScanResult], None]] = None
         self.on_error: Optional[Callable[[str], None]] = None
 
-    def start_scan(self, device: AndroidDevice) -> threading.Thread:
+    def start_scan(
+        self,
+        device: AndroidDevice,
+        options: Optional[ScanOptions] = None,
+    ) -> threading.Thread:
         """Start a scan in a background thread. Returns the thread."""
         self._cancel_event.clear()
+        self._scan_options = options or ScanOptions()
         thread = threading.Thread(
             target=self._run_scan,
             args=(device,),
@@ -534,18 +831,34 @@ class ScanEngine:
             scan_id=scan_id,
             started_at=datetime.utcnow().isoformat(),
             status=ScanStatus.RUNNING,
+            scan_options=self._scan_options,
         )
 
-        total_checks = len(self.CHECKS)
+        checks_to_run: List[Tuple[str, Type[ScanCheck]]] = []
+        enabled = self._scan_options.enabled_modules
+        for key, cls in self.CHECK_MODULES:
+            if enabled is not None and key not in enabled:
+                continue
+            checks_to_run.append((key, cls))
+
+        total_checks = len(checks_to_run)
+        if total_checks == 0:
+            result.status = ScanStatus.ERROR
+            self._emit_error("No scan modules selected.")
+            result.completed_at = datetime.utcnow().isoformat()
+            self.status = result.status
+            if self.on_complete:
+                self.on_complete(result)
+            return
 
         try:
-            for idx, CheckClass in enumerate(self.CHECKS):
+            for idx, (_key, CheckClass) in enumerate(checks_to_run):
                 if self._cancel_event.is_set():
                     result.status = ScanStatus.CANCELLED
                     break
 
                 check = CheckClass(self.adb, self.ioc)
-                pct = int((idx / total_checks) * 100)
+                pct = int((idx / max(total_checks, 1)) * 100)
                 self._emit_progress(pct, f"Running: {check.name}...")
 
                 try:
